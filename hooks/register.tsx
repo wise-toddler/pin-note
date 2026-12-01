@@ -24,7 +24,6 @@ const turns = { asked: [] as string[], person: new Map<string, string[]>(), mid:
 
 // Everything is a typed command or a chord bound to one in keybindings.json (ctrl+alt+k/j/x, clear of Rectangle's
 // ctrl+alt shortcuts): band keys need ctrl+x tab, which doesn't reach Claude in Orca.
-const MAX_NOTES = 16 // the agent's own notes; answers have no limit
 const BODY_LINES = 6 // a note's body in the band; the rest opens in the pane
 const ANSWER_LINES = 4 // an answer's first lines in the band; o opens it whole
 
@@ -125,8 +124,6 @@ async function restore($: Engine) {
 }
 
 async function addNote($: Engine, title: string, body: string, items: string[], by: Note['by']): Promise<Note | string> {
-  const notes = await read($, notesAtom)
-  if (notes.filter(n => n.kind !== 'answer').length >= MAX_NOTES) return `There are already ${MAX_NOTES} notes; dismiss one first.`
   const id = `n${await read($, nextIdAtom)}`
   await update($, nextIdAtom, n => n + 1)
   const note: Note = { id, title: title.slice(0, 80), body, items: items.map(text => ({ text, done: false })), by, at: await $.clock.now() }
