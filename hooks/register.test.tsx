@@ -245,6 +245,21 @@ test('a note header shows when it was added, then when it was last updated', asy
   await ui.unmount()
 })
 
+test('note_move reorders notes: top, a position, bottom, and a bad target', async ($, on) => {
+  setup(on)
+  for (const title of ['A', 'B', 'C']) await $.tool.run({ tool_use_id: `add-${title}`, tool: 'mcp__pin-note__note_add', title })
+  const order = async () => String((await $.tool.run({ tool_use_id: 'list', tool: 'mcp__pin-note__note_list' }) as { result: string }).result).match(/^n\d+/gm)?.join(',')
+  await $.tool.run({ tool_use_id: 'm1', tool: 'mcp__pin-note__note_move', id: 'n3', to: 'top' })
+  expect(await order()).toBe('n3,n1,n2')
+  await $.tool.run({ tool_use_id: 'm2', tool: 'mcp__pin-note__note_move', id: 'n3', to: '2' })
+  expect(await order()).toBe('n1,n3,n2')
+  await $.tool.run({ tool_use_id: 'm3', tool: 'mcp__pin-note__note_move', id: 'n1', to: 'bottom' })
+  expect(await order()).toBe('n3,n2,n1')
+  const bad = await $.tool.run({ tool_use_id: 'm4', tool: 'mcp__pin-note__note_move', id: 'n2', to: 'sideways' }) as { result: string }
+  expect(String(bad.result)).toContain('must be top, bottom or a position')
+  expect(await order()).toBe('n3,n2,n1')
+})
+
 test('a cut never lands inside a table: it stops before it, or takes a short table whole', async ($, on) => {
   setup(on)
   await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Mid', body: ['Results:', '', '| Test | Result |', '|---|---|', '| a | ok |', '| b | ok |', '| c | ok |', '| d | ok |', '| e | ok |', 'after', 'more', 'end'].join('\n') })

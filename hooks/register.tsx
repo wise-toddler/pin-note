@@ -74,6 +74,12 @@ const TOOLS = [
     isDeferred: false,
   },
   {
+    name: 'note_move',
+    description: 'Reorder pinned notes: move one note to "top", "bottom" or a 1-based position. The band shows notes in this order.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, to: { type: 'string', description: '"top", "bottom" or a position number such as "2"' } }, required: ['id', 'to'] },
+    isDeferred: false,
+  },
+  {
     name: 'note_list',
     description: 'List the pinned notes with their ids and numbered items (✓ = done).',
     inputSchema: { type: 'object', properties: {} },
@@ -203,6 +209,21 @@ function stamp(ms: number, now: number): string {
   const d = new Date(ms)
   const time = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
   return d.toDateString() === new Date(now).toDateString() ? time : `${MONTHS[d.getMonth()]} ${d.getDate()}, ${time}`
+}
+
+async function moveNote($: Engine, id: string, to: unknown): Promise<string> {
+  const notes = await read($, notesAtom)
+  const note = notes.find(n => n.id === id)
+  if (!note) return `No note ${id}. Notes:\n${notes.map(describe).join('\n') || '(none)'}`
+  const rest = notes.filter(n => n.id !== id)
+  const t = String(to).trim().toLowerCase()
+  const n = Number.parseInt(t, 10)
+  if (t !== 'top' && t !== 'bottom' && Number.isNaN(n)) return `"to" must be top, bottom or a position number, got ${String(to)}.`
+  const pos = t === 'top' ? 0 : t === 'bottom' ? rest.length : Math.min(Math.max(n - 1, 0), rest.length)
+  rest.splice(pos, 0, note)
+  await update($, notesAtom, () => rest)
+  await save($)
+  return `Moved ${id} to position ${pos + 1} of ${rest.length}. Order: ${rest.map(x => x.id).join(', ')}`
 }
 
 async function dismissNote($: Engine, id: string): Promise<string> {
@@ -386,6 +407,11 @@ export const register: Register = on => {
     return { result: await updateNote($, e as unknown as Args) }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_dismiss' }, async ($, e) => ({ result: await dismissNote($, String((e as unknown as Args).id)) }))
+  on('tool.run', { tool: 'mcp__pin-note__note_move' }, async ($, e) => {
+    turns.noted = true
+    const a = e as unknown as Args
+    return { result: await moveNote($, String(a.id), a.to) }
+  })
   on('tool.run', { tool: 'mcp__pin-note__note_list' }, async $ => {
     const notes = await read($, notesAtom)
     return { result: notes.map(describe).join('\n') || 'No pinned notes.' }
