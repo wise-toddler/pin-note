@@ -211,6 +211,25 @@ function stamp(ms: number, now: number): string {
   return d.toDateString() === new Date(now).toDateString() ? time : `${MONTHS[d.getMonth()]} ${d.getDate()}, ${time}`
 }
 
+// The index line, windowed around the shown note so it stays visible when there are more ids than columns.
+function stripAround(ids: string[], at: number, width: number): string {
+  const item = (i: number) => (i === at ? `[${ids[i]}]` : ids[i])
+  const len = (lo: number, hi: number) => {
+    let total = (lo > 0 ? 4 : 0) + (hi < ids.length - 1 ? 4 : 0) // '… · ' and ' · …'
+    for (let i = lo; i <= hi; i++) total += item(i).length + (i > lo ? 3 : 0)
+    return total
+  }
+  let lo = at
+  let hi = at
+  for (let grew = true; grew; ) {
+    grew = false
+    if (hi + 1 < ids.length && len(lo, hi + 1) <= width) { hi += 1; grew = true }
+    if (lo > 0 && len(lo - 1, hi) <= width) { lo -= 1; grew = true }
+  }
+  const shown = Array.from({ length: hi - lo + 1 }, (_, k) => item(lo + k)).join(' · ')
+  return `${lo > 0 ? '… · ' : ''}${shown}${hi < ids.length - 1 ? ' · …' : ''}`
+}
+
 async function moveNote($: Engine, id: string, to: unknown): Promise<string> {
   const notes = await read($, notesAtom)
   const note = notes.find(n => n.id === id)
@@ -547,7 +566,7 @@ export const register: Register = on => {
     const many = notes.length > 1
     const after = notes.length - 1 - at
     const counter = many ? `${at > 0 ? '◀ ' : ''}${at + 1}/${notes.length}${after > 0 ? ` · ${after} more ▶` : ''}` : ''
-    const strip = notes.map((n, i) => (i === at ? `[${n.id}]` : n.id)).join(' · ')
+    const strip = stripAround(notes.map(n => n.id), at, width)
     return (
       <Box flexDirection="column">
         <Text color="yellow" dimColor>

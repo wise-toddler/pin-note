@@ -260,6 +260,19 @@ test('note_move reorders notes: top, a position, bottom, and a bad target', asyn
   expect(await order()).toBe('n3,n2,n1')
 })
 
+test('the index line keeps the shown note visible when there are more notes than columns', async ($, on) => {
+  setup(on)
+  for (let i = 1; i <= 30; i++) await $.tool.run({ tool_use_id: `add-${i}`, tool: 'mcp__pin-note__note_add', title: `Note ${i}` })
+  for (let i = 1; i < 25; i++) await $.command.run(cmd('notes-next', ''))
+  const narrow = { ...BAND, props: { ...BAND.props, bodyColumns: 40 } }
+  const ui = await $.ui.mount({ ...narrow, surface: 'terminal' })
+  const line = (await ui.find({ type: 'Text', text: /\[n25\]/ }))?.text ?? ''
+  expect(line).toContain('[n25]')
+  expect(line.startsWith('… · ')).toBe(true)
+  expect(line.length).toBeLessThanOrEqual(40)
+  await ui.unmount()
+})
+
 test('a cut never lands inside a table: it stops before it, or takes a short table whole', async ($, on) => {
   setup(on)
   await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Mid', body: ['Results:', '', '| Test | Result |', '|---|---|', '| a | ok |', '| b | ok |', '| c | ok |', '| d | ok |', '| e | ok |', 'after', 'more', 'end'].join('\n') })
