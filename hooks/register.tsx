@@ -213,7 +213,7 @@ function stamp(ms: number, now: number): string {
 
 // The index line, windowed around the shown note so it stays visible when there are more ids than columns.
 function stripAround(ids: string[], at: number, width: number): string {
-  const item = (i: number) => (i === at ? `[${ids[i]}]` : ids[i])
+  const item = (i: number) => (i === at ? `[${ids[i] ?? ""}]` : ids[i] ?? "")
   const len = (lo: number, hi: number) => {
     let total = (lo > 0 ? 4 : 0) + (hi < ids.length - 1 ? 4 : 0) // '… · ' and ' · …'
     for (let i = lo; i <= hi; i++) total += item(i).length + (i > lo ? 3 : 0)
