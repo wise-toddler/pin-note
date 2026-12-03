@@ -273,6 +273,19 @@ test('the index line keeps the shown note visible when there are more notes than
   await ui.unmount()
 })
 
+test('note_dismiss removes several notes at once with ids, and still takes a single id', async ($, on) => {
+  setup(on)
+  for (const title of ['A', 'B', 'C', 'D']) await $.tool.run({ tool_use_id: `add-${title}`, tool: 'mcp__pin-note__note_add', title })
+  const order = async () => String((await $.tool.run({ tool_use_id: 'list', tool: 'mcp__pin-note__note_list' }) as { result: string }).result).match(/^n\d+/gm)?.join(',')
+  const r1 = await $.tool.run({ tool_use_id: 'd1', tool: 'mcp__pin-note__note_dismiss', ids: ['n1', 'n3', 'n9'] }) as { result: string }
+  expect(String(r1.result)).toContain('Dismissed n1.')
+  expect(String(r1.result)).toContain('Dismissed n3.')
+  expect(String(r1.result)).toContain('No note n9.')
+  expect(await order()).toBe('n2,n4')
+  await $.tool.run({ tool_use_id: 'd2', tool: 'mcp__pin-note__note_dismiss', id: 'n4' })
+  expect(await order()).toBe('n2')
+})
+
 test('a cut never lands inside a table: it stops before it, or takes a short table whole', async ($, on) => {
   setup(on)
   await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Mid', body: ['Results:', '', '| Test | Result |', '|---|---|', '| a | ok |', '| b | ok |', '| c | ok |', '| d | ok |', '| e | ok |', 'after', 'more', 'end'].join('\n') })

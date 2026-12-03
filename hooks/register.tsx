@@ -69,8 +69,8 @@ const TOOLS = [
   },
   {
     name: 'note_dismiss',
-    description: 'Remove a pinned note that no longer applies.',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    description: 'Remove pinned notes that no longer apply: one with id, or several at once with ids.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, ids: { type: 'array', items: { type: 'string' } } } },
     isDeferred: false,
   },
   {
@@ -425,7 +425,14 @@ export const register: Register = on => {
     turns.noted = true
     return { result: await updateNote($, e as unknown as Args) }
   })
-  on('tool.run', { tool: 'mcp__pin-note__note_dismiss' }, async ($, e) => ({ result: await dismissNote($, String((e as unknown as Args).id)) }))
+  on('tool.run', { tool: 'mcp__pin-note__note_dismiss' }, async ($, e) => {
+    const a = e as unknown as Args
+    const ids = [...new Set([...strings(a.ids), ...strings([a.id])])]
+    if (ids.length === 0) return { result: 'Give id, or ids for several notes.' }
+    const results = []
+    for (const id of ids) results.push(await dismissNote($, id))
+    return { result: results.join('\n') }
+  })
   on('tool.run', { tool: 'mcp__pin-note__note_move' }, async ($, e) => {
     turns.noted = true
     const a = e as unknown as Args
