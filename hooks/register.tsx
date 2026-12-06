@@ -3,7 +3,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 type Engine = EngineInterface
 
-import type { Note } from '../types'
+import type { Note, NoteProgress } from '../types'
 
 // What the band shows, kept per session (it survives a plugin reload).
 const notesAtom = atom({ plugin: 'pin-note', key: 'notes' } as const, [])
@@ -32,7 +32,8 @@ const GUIDE = `Pinned notes (pin-note): the person sees a band of notes above th
 - When you ask the person several questions, or list points they need to reply to, pin one note with one item per point. When they answer some, tick those with note_update (done: [item numbers]) and leave the rest; a note whose items are all done disappears by itself.
 - Keep notes current: edit a note when its points change, and dismiss it (note_dismiss) once it no longer applies. Call note_list to see the notes and their ids.
 - When the person's message holds a note id in brackets, like [n3], they are replying about that note: read it with note_list.
-- Don't pin routine replies, acknowledgements or progress updates.`
+- For long work you are doing (a run, a batch, a migration), keep its note's progress current with note_update progress {done, total, label} (or percent) at each milestone, so the person sees a bar without asking; clear it when done.
+- Don't pin new notes for routine replies, acknowledgements or progress messages: update the existing note's progress instead.`
 
 const TOOLS = [
   {
@@ -44,6 +45,7 @@ const TOOLS = [
         title: { type: 'string', description: 'Short title, under 60 characters.' },
         body: { type: 'string', description: 'Optional markdown under the title: links, tables, code blocks and long text are fine.' },
         items: { type: 'array', items: { type: 'string' }, description: 'Optional numbered points, one per item (markdown links allowed).' },
+        progress: { type: 'object', description: 'Optional progress of long work, drawn as a bar under the title: done and total (like 36 of 40), or percent (0-100), plus a short label.', properties: { done: { type: 'number' }, total: { type: 'number' }, percent: { type: 'number' }, label: { type: 'string' } } },
       },
       required: ['title'],
     },
@@ -62,6 +64,8 @@ const TOOLS = [
         undone: { type: 'array', items: { type: 'integer' } },
         add_items: { type: 'array', items: { type: 'string' } },
         remove_items: { type: 'array', items: { type: 'integer' } },
+        progress: { type: 'object', description: 'Optional progress of long work, drawn as a bar under the title: done and total (like 36 of 40), or percent (0-100), plus a short label.', properties: { done: { type: 'number' }, total: { type: 'number' }, percent: { type: 'number' }, label: { type: 'string' } } },
+        clear_progress: { type: 'boolean', description: 'Remove the progress bar.' },
       },
       required: ['id'],
     },
@@ -97,9 +101,41 @@ function numbers(v: unknown): number[] {
   return Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number') : []
 }
 
+function progressOf(v: unknown): NoteProgress | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  const o = v as Record<string, unknown>
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : undefined)
+  const p: NoteProgress = {}
+  if (num(o.done) !== undefined) p.done = num(o.done)
+  if (num(o.total) !== undefined) p.total = num(o.total)
+  if (num(o.percent) !== undefined) p.percent = num(o.percent)
+  if (typeof o.label === 'string' && o.label.trim()) p.label = o.label.trim().slice(0, 60)
+  return Object.keys(p).length ? p : undefined
+}
+
+// The bar under a note's title: the agent's own progress when set, else how many of its items are done.
+function progressLine(n: Note): string | null {
+  const bar = (pct: number) => {
+    const filled = Math.round((Math.min(100, Math.max(0, pct)) / 100) * 10)
+    return '▓'.repeat(filled) + '░'.repeat(10 - filled)
+  }
+  const p = n.progress
+  if (p) {
+    const counted = p.total !== undefined && p.total > 0 && p.done !== undefined
+    const pct = counted ? ((p.done ?? 0) / (p.total ?? 1)) * 100 : p.percent
+    if (pct !== undefined) return `${bar(pct)} ${Math.round(Math.min(100, Math.max(0, pct)))}%${counted ? ` · ${p.done}/${p.total}` : ''}${p.label ? ` · ${p.label}` : ''}`
+  }
+  if (n.items.length > 0) {
+    const done = n.items.filter(it => it.done).length
+    return `${bar((done / n.items.length) * 100)} ${done}/${n.items.length} done`
+  }
+  return null
+}
+
 function describe(n: Note): string {
   const items = n.items.map((it, i) => `  ${i + 1}. ${it.done ? '✓' : '☐'} ${it.text}`).join('\n')
-  return `${n.id}: ${n.title}${n.body ? `\n  ${n.body}` : ''}${items ? `\n${items}` : ''}`
+  const bar = n.progress ? progressLine(n) : null
+  return `${n.id}: ${n.title}${bar ? `\n  progress: ${bar}` : ''}${n.body ? `\n  ${n.body}` : ''}${items ? `\n${items}` : ''}`
 }
 
 // Notes outlive a restart or reboot: each chat's notes are kept in the plugin store under its session id
@@ -129,10 +165,10 @@ async function restore($: Engine) {
   await update($, cursorAtom, () => mine.cursor)
 }
 
-async function addNote($: Engine, title: string, body: string, items: string[], by: Note['by']): Promise<Note | string> {
+async function addNote($: Engine, title: string, body: string, items: string[], by: Note['by'], progress?: NoteProgress): Promise<Note | string> {
   const id = `n${await read($, nextIdAtom)}`
   await update($, nextIdAtom, n => n + 1)
-  const note: Note = { id, title: title.slice(0, 80), body, items: items.map(text => ({ text, done: false })), by, at: await $.clock.now() }
+  const note: Note = { id, title: title.slice(0, 80), body, items: items.map(text => ({ text, done: false })), by, at: await $.clock.now(), ...(progress ? { progress } : {}) }
   await update($, notesAtom, ns => [...ns, note])
   await save($)
   return note
@@ -192,6 +228,9 @@ async function updateNote($: Engine, a: Args): Promise<string> {
     items,
     updated: await $.clock.now(),
   }
+  const progress = progressOf(a.progress)
+  if (a.clear_progress === true) delete next.progress
+  else if (progress) next.progress = { ...next.progress, ...progress }
   if (items.length > 0 && items.every(it => it.done)) {
     await update($, notesAtom, ns => ns.filter(n => n.id !== note.id))
     await save($)
@@ -418,7 +457,7 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__pin-note__note_add' }, async ($, e) => {
     turns.noted = true
     const a = e as unknown as Args
-    const made = await addNote($, String(a.title ?? 'Note'), typeof a.body === 'string' ? a.body : '', strings(a.items), 'agent')
+    const made = await addNote($, String(a.title ?? 'Note'), typeof a.body === 'string' ? a.body : '', strings(a.items), 'agent', progressOf(a.progress))
     return { result: typeof made === 'string' ? made : `Pinned ${made.id}.\n${describe(made)}` }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_update' }, async ($, e) => {
@@ -520,7 +559,6 @@ export const register: Register = on => {
 
     // One note: its header, its body (whole, or its first lines in the list) and its items.
     const drawNote = (n: Note, whole: boolean) => {
-      const open = n.items.filter(it => !it.done).length
       const isAnswer = n.kind === 'answer'
       const body = whole ? { text: n.body, more: 0 } : head(n.body, isAnswer ? ANSWER_LINES : BODY_LINES)
       return (
@@ -528,11 +566,11 @@ export const register: Register = on => {
           <Box>
             <Text bold color={isAnswer ? 'cyan' : 'yellow'} wrap="truncate-end">
               {isAnswer ? '❓' : '📌'} {n.id} · {n.title}
-              {n.items.length > 0 ? ` (${open} of ${n.items.length} open)` : ''}
             </Text>
             <Text dimColor> · {n.updated !== undefined ? `updated ${stamp(n.updated, now)}` : `added ${stamp(n.at, now)}`}</Text>
             {whole ? null : <Text dimColor> · /unpin {n.id}</Text>}
           </Box>
+          {progressLine(n) ? <Text color="green">{progressLine(n)}</Text> : null}
           {n.body ? <Markdown key={`body-${n.id}`} text={body.text + (body.more ? `\n\n*… ${body.more} more line${body.more === 1 ? '' : 's'} · /notes for one at a time, in full*` : '')} /> : null}
           {n.items.map((it, j) =>
             it.done ? (
