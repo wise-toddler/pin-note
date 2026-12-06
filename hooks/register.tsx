@@ -113,7 +113,7 @@ function progressOf(v: unknown): NoteProgress | undefined {
   return Object.keys(p).length ? p : undefined
 }
 
-// The bar under a note's title: the agent's own progress when set, else how many of its items are done.
+// The bar under a note's title, only for progress the agent set (an automatic items bar went stale; he removed it).
 function progressLine(n: Note): string | null {
   const bar = (pct: number) => {
     const filled = Math.round((Math.min(100, Math.max(0, pct)) / 100) * 10)
@@ -124,10 +124,6 @@ function progressLine(n: Note): string | null {
     const counted = p.total !== undefined && p.total > 0 && p.done !== undefined
     const pct = counted ? ((p.done ?? 0) / (p.total ?? 1)) * 100 : p.percent
     if (pct !== undefined) return `${bar(pct)} ${Math.round(Math.min(100, Math.max(0, pct)))}%${counted ? ` · ${p.done}/${p.total}` : ''}${p.label ? ` · ${p.label}` : ''}`
-  }
-  if (n.items.length > 0) {
-    const done = n.items.filter(it => it.done).length
-    return `${bar((done / n.items.length) * 100)} ${done}/${n.items.length} done`
   }
   return null
 }

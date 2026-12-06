@@ -74,7 +74,7 @@ test('the agent pins a 3-point note, ticks two, and it disappears when all are d
 
   let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /SMA questions/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /2\/3 done/ }))?.text).toContain('▓▓▓▓▓▓▓░░░')
+  expect(await ui.find({ type: 'Text', text: /done$/ })).toBeFalsy() // no automatic items bar
   await ui.unmount()
 
   const done = await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_update', id: 'n1', done: [3] })
@@ -287,12 +287,12 @@ test('note_dismiss removes several notes at once with ids, and still takes a sin
   expect(await order()).toBe('n2')
 })
 
-test('progress bars: items done on their own, agent progress set, updated and cleared', async ($, on) => {
+test('progress bars: only agent-set progress draws one; set, updated and cleared', async ($, on) => {
   setup(on)
   await $.tool.run({ tool_use_id: 'a1', tool: 'mcp__pin-note__note_add', title: 'Asks', items: ['one', 'two', 'three', 'four'] })
   await $.tool.run({ tool_use_id: 'u1', tool: 'mcp__pin-note__note_update', id: 'n1', done: [1, 2] })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /2\/4 done/ }))?.text).toContain('▓▓▓▓▓░░░░░')
+  expect(await ui.find({ type: 'Text', text: /2\/4 done/ })).toBeFalsy() // points alone draw no bar
   await ui.unmount()
 
   await $.tool.run({ tool_use_id: 'a2', tool: 'mcp__pin-note__note_add', title: 'Restore', progress: { done: 9, total: 10, label: 'restoring chats' } })
