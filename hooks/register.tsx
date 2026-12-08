@@ -14,6 +14,8 @@ const pinAnswersAtom = atom({ plugin: 'pin-note', key: 'pinAnswers' } as const, 
 const expandedAtom = atom({ plugin: 'pin-note', key: 'expanded' } as const, false) // true = list view
 // The note the carousel shows; when it is gone, the one in its place (or the last).
 const cursorAtom = atom({ plugin: 'pin-note', key: 'cursor' } as const, null)
+// the store key whose notes this session state holds; '' until loaded (the engine starts a fresh state for a new session)
+const loadedAtom = atom({ plugin: 'pin-note', key: 'loaded' } as const, '')
 
 // Only turns the person started (typed at the prompt or sent from the phone) pin their answer;
 // peers, background tasks, crons and other plugins never replace it.
@@ -142,6 +144,7 @@ const KEEP_MS = 14 * 24 * 60 * 60_000
 
 async function save($: Engine) {
   if (!saved.key) return
+  await ensureLoaded($)
   const data: Saved = { notes: await read($, notesAtom), nextId: await read($, nextIdAtom), cursor: await read($, cursorAtom), at: await $.clock.now() }
   await $.store.set(saved.key, data).catch(() => undefined)
 }
@@ -154,11 +157,50 @@ async function restore($: Engine) {
     const old = (await $.store.get(key)) as Saved | undefined
     if (!old || now - old.at > KEEP_MS) await $.store.delete(key)
   }
-  const mine = (await $.store.get(saved.key)) as Saved | undefined
-  if (!mine || (await read($, notesAtom)).length > 0) return
-  await update($, notesAtom, () => mine.notes)
-  await update($, nextIdAtom, () => mine.nextId)
-  await update($, cursorAtom, () => mine.cursor)
+  // a start with an empty state reads the store again (a restart keeps nothing but the store)
+  if ((await read($, notesAtom)).length === 0) await update($, loadedAtom, () => '')
+  await ensureLoaded($)
+}
+
+// A chat copied to another account starts under a new session id, and after a reload nothing in memory remembers the
+// old one. The rows copied into its transcript still carry the old id, near the top: the notes are stored under it.
+async function copiedFrom($: Engine, key: string): Promise<Saved | undefined> {
+  const path = await $.session.info().then(i => i.transcriptPath, () => '')
+  if (!path) return undefined
+  const head = await $.fs.read(path, { length: 32_768 }).catch(() => '')
+  const ids = new Set([...head.matchAll(/"sessionId":"([0-9a-f-]{36})"/g)].map(m => m[1]))
+  for (const id of ids) {
+    if (`notes:${id}` === key) continue
+    const found = (await $.store.get(`notes:${id}`)) as Saved | undefined
+    if (found) return found
+  }
+  return undefined
+}
+
+// The engine can bind a new session under a running chat: an account switch copies the chat to a new id, and /clear
+// or a branch does the same. The session state then starts empty while the store still holds the notes (on 8 Dec a
+// note added after an account switch overwrote 18 chats' notes). So before any read or write, load the stored notes
+// into this state once: this session's record, else the one the chat had before the switch. Notes made meanwhile are
+// kept after them, renumbered if an id is taken. A save never overwrites a record it has not loaded.
+async function ensureLoaded($: Engine) {
+  const key = `notes:${await $.session.id()}`
+  if ((await read($, loadedAtom)) === key) return
+  const before = saved.key && saved.key !== key ? saved.key : ''
+  const own = (await $.store.get(key)) as Saved | undefined
+  const stored = own ?? ((before ? await $.store.get(before) : undefined) as Saved | undefined) ?? (await copiedFrom($, key))
+  saved.key = key
+  await update($, loadedAtom, () => key)
+  if (!stored) return
+  const current = await read($, notesAtom)
+  let nextId = Math.max(stored.nextId, await read($, nextIdAtom))
+  const taken = new Set(stored.notes.map(n => n.id))
+  const meanwhile = current
+    .filter(n => !stored.notes.some(s => s.id === n.id && s.at === n.at))
+    .map(n => (taken.has(n.id) ? { ...n, id: `n${nextId++}` } : n))
+  await update($, notesAtom, () => [...stored.notes, ...meanwhile])
+  await update($, nextIdAtom, () => nextId)
+  await update($, cursorAtom, c => stored.cursor ?? c)
+  if (meanwhile.length > 0 || stored !== own) await $.store.set(key, { notes: [...stored.notes, ...meanwhile], nextId, cursor: stored.cursor, at: await $.clock.now() }).catch(() => undefined)
 }
 
 async function addNote($: Engine, title: string, body: string, items: string[], by: Note['by'], progress?: NoteProgress): Promise<Note | string> {
@@ -426,6 +468,7 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    await ensureLoaded($).catch(() => undefined)
     const isPerson = e.origin === undefined || PERSON.has(e.origin.kind)
     if (isPerson && !e.command && e.text.trim()) {
       turns.asked = [...turns.asked, e.text.trim()].slice(-20)
@@ -436,6 +479,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    await ensureLoaded($).catch(() => undefined)
     const text = e.text.trim()
     if (e.agentId === undefined) turns.noted = false
     if (e.agentId === undefined && text) {
@@ -467,16 +511,19 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: 'mcp__pin-note__note_add' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     turns.noted = true
     const a = e as unknown as Args
     const made = await addNote($, String(a.title ?? 'Note'), typeof a.body === 'string' ? a.body : '', strings(a.items), 'agent', progressOf(a.progress))
     return { result: typeof made === 'string' ? made : `Pinned ${made.id}.\n${describe(made)}` }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_update' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     turns.noted = true
     return { result: await updateNote($, e as unknown as Args) }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_dismiss' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     const a = e as unknown as Args
     const ids = [...new Set([...strings(a.ids), ...strings([a.id])])]
     if (ids.length === 0) return { result: 'Give id, or ids for several notes.' }
@@ -485,11 +532,13 @@ export const register: Register = on => {
     return { result: results.join('\n') }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_move' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     turns.noted = true
     const a = e as unknown as Args
     return { result: await moveNote($, String(a.id), a.to) }
   })
   on('tool.run', { tool: 'mcp__pin-note__note_list' }, async $ => {
+    await ensureLoaded($).catch(() => undefined)
     const notes = await read($, notesAtom)
     return { result: notes.map(describe).join('\n') || 'No pinned notes.' }
   })
@@ -500,6 +549,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'unpin' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     const id = e.args.trim()
     const before = await read($, notesAtom)
     if (id) {
@@ -520,18 +570,22 @@ export const register: Register = on => {
 
   // The keys' commands answer with nothing: the band already shows what changed, so the chat stays clean.
   on('command.run', { command: 'notes-next' }, async $ => {
+    await ensureLoaded($).catch(() => undefined)
     await step($, 1)
     return { text: '' }
   })
   on('command.run', { command: 'notes-prev' }, async $ => {
+    await ensureLoaded($).catch(() => undefined)
     await step($, -1)
     return { text: '' }
   })
   on('command.run', { command: 'notes-quote' }, async ($, e) => {
+    await ensureLoaded($).catch(() => undefined)
     const said = await quoteNote($, e.args.trim() || undefined)
     return { text: said }
   })
   on('command.run', { command: 'notes-dismiss' }, async $ => {
+    await ensureLoaded($).catch(() => undefined)
     await dismissCurrent($)
     return { text: '' }
   })
@@ -552,6 +606,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'notes' }, async $ => {
+    await ensureLoaded($).catch(() => undefined)
     const expanded = !(await read($, expandedAtom))
     await update($, expandedAtom, () => expanded)
     return { text: expanded ? 'List view: every note\'s first lines; /notes again for one note at a time.' : 'Carousel: one note at a time, in full (ctrl+alt+k next, ctrl+alt+j previous, ctrl+alt+x dismiss).' }

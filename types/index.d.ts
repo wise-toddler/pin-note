@@ -7,6 +7,6 @@ export type Note = { id: string; title: string; body: string; items: NoteItem[];
 
 declare module 'claude-code' {
   interface PluginState {
-    'pin-note': { notes: Note[]; nextId: number; pinAnswers: boolean; expanded: boolean; cursor: string | null }
+    'pin-note': { notes: Note[]; nextId: number; pinAnswers: boolean; expanded: boolean; cursor: string | null; loaded: string }
   }
 }

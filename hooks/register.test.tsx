@@ -18,7 +18,7 @@ const BAND = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type On = Parameters<Extract<Parameters<typeof test>[1], (...args: any[]) => unknown>>[1]
 
-function setup(on: On) {
+function setup(on: On, sessionId: () => string = () => 'session-1') {
   // Each hook here stands for the engine beneath the plugin.
   on('tool.register', (_, e) => ({ value: { tool: `mcp__pin-note__${e.name}` } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -29,7 +29,7 @@ function setup(on: On) {
   on('clock.now', () => ({ value: 0 }))
   // A plugin store that outlives the test's session, as $.store does a restart.
   const store = new Map<string, unknown>()
-  on('session.id', () => ({ value: 'session-1' }))
+  on('session.id', () => ({ value: sessionId() }))
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
     store.set(e.key, e.value)
@@ -415,4 +415,30 @@ test('the agent hears about notes the person dismisses, not about its own note_d
   await $.command.run(cmd('unpin', ''))
   expect(told[1]).toContain('dismissed pinned note n2 "Old"')
   expect(told.length).toBe(2)
+})
+
+test('the session id changes under a running chat: its notes carry over and the old record is not overwritten', async ($, on) => {
+  let sid = 'session-1'
+  const store = setup(on, () => sid)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Old one' })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Old two' })
+  sid = 'session-2' // an account switch copied the chat to a new id
+  expect(String((await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_list' })).result)).toContain('n2: Old two')
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'New' })
+  expect((store.get('notes:session-2') as { notes: { id: string; title: string }[] }).notes.map(n => `${n.id} ${n.title}`)).toEqual(['n1 Old one', 'n2 Old two', 'n3 New'])
+  expect((store.get('notes:session-1') as { notes: unknown[] }).notes.length).toBe(2)
+})
+
+test('after a reload, a copied chat finds its notes under the id its transcript was copied from', async ($, on) => {
+  const store = setup(on, () => 'new-0000-0000-0000-000000000002'.padEnd(36, '0').slice(0, 36))
+  const newId = 'new-0000-0000-0000-000000000002'.padEnd(36, '0').slice(0, 36)
+  const oldId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+  store.set(`notes:${oldId}`, { notes: [{ id: 'n7', title: 'From before the switch', body: '', items: [], by: 'agent', at: 1 }], nextId: 8, cursor: null, at: 0 })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } as any }))
+  on('fs.read', () => ({ value: `{"type":"x","sessionId":"${newId}"}\n{"parentUuid":null,"sessionId":"${oldId}"}\n` }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(String((await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_list' })).result)).toContain('n7: From before the switch')
+  expect((store.get(`notes:${newId}`) as { notes: { id: string }[] }).notes.map(n => n.id)).toEqual(['n7'])
 })
