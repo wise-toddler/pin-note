@@ -288,6 +288,20 @@ async function dismissNote($: Engine, id: string): Promise<string> {
   return `Dismissed ${id}.`
 }
 
+// When the person (not the agent) dismisses notes, the agent hears it with its next request, as a reminder:
+// no new turn starts, and it stops tracking those notes instead of pinning them again.
+async function tellAgent($: Engine, gone: Note[]) {
+  if (gone.length === 0) return
+  const one = gone.length === 1
+  const list = gone.map(n => {
+    const open = n.items.filter(i => !i.done).length
+    return `${n.id} "${n.title}"${open ? ` (${open} point${open === 1 ? '' : 's'} still open)` : ''}`
+  }).join(', ')
+  const it = one ? 'it' : 'them'
+  const text = `pin-note: the person dismissed ${one ? 'pinned note' : 'pinned notes'} ${list}. Treat ${it} as handled or no longer wanted, and don't pin ${it} again unless something new comes up.`
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
+}
+
 // The first lines of a long text for the band, never cut inside a table or a code block
 // (a half table draws as an empty grid): stop before the block, or take a short block whole.
 const isRow = (l: string | undefined) => /^\s*\|/.test(l ?? '')
@@ -338,7 +352,9 @@ async function dismissCurrent($: Engine): Promise<string> {
   if (!gone) return 'No pinned notes.'
   const next = notes[i + 1] ?? notes[i - 1]
   await update($, cursorAtom, () => next?.id ?? null)
-  return dismissNote($, gone.id)
+  const said = await dismissNote($, gone.id)
+  await tellAgent($, [gone])
+  return said
 }
 
 // Quoting puts only the note's id in the person's input ([n3]); the guide tells the agent what it refers to.
@@ -485,8 +501,14 @@ export const register: Register = on => {
 
   on('command.run', { command: 'unpin' }, async ($, e) => {
     const id = e.args.trim()
-    if (id) return { text: await dismissNote($, id) }
+    const before = await read($, notesAtom)
+    if (id) {
+      const said = await dismissNote($, id)
+      await tellAgent($, before.filter(n => n.id === id))
+      return { text: said }
+    }
     await clearAll($)
+    await tellAgent($, before)
     return { text: 'Cleared every pinned note.' }
   })
 

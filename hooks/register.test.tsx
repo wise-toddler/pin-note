@@ -397,3 +397,22 @@ test('a newer installed pin-note reloads the plugins once, through the command A
   installed = '1.0.1'
   expect(runs).toEqual([])
 })
+
+test('the agent hears about notes the person dismisses, not about its own note_dismiss', async ($, on) => {
+  setup(on)
+  const told: string[] = []
+  on('session.append', (_, e, next) => {
+    told.push(`${e.message.type}: ${e.message.content.map(b => ('text' in b ? b.text : '')).join('')}`)
+    return next(e)
+  })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Reboot', items: ['click mono', 'click idle'] })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Old' })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_add', title: 'Mine' })
+  await $.tool.run({ tool_use_id: 'tu', tool: 'mcp__pin-note__note_dismiss', id: 'n3' })
+  expect(told).toEqual([])
+  await $.command.run(cmd('notes-dismiss', ''))
+  expect(told[0]).toBe('user: pin-note: the person dismissed pinned note n1 "Reboot" (2 points still open). Treat it as handled or no longer wanted, and don\'t pin it again unless something new comes up.')
+  await $.command.run(cmd('unpin', ''))
+  expect(told[1]).toContain('dismissed pinned note n2 "Old"')
+  expect(told.length).toBe(2)
+})
